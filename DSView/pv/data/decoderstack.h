@@ -123,6 +123,12 @@ public:
     void set_rows_gshow(const decode::Row row, bool show);
     void set_rows_lshow(const decode::Row row, bool show);
     bool has_annotations(const decode::Row &row);
+
+    // Get the first row that holds the levels of a logic signal.
+    bool get_wave_row(decode::Row &wave_row);
+    uint64_t get_row_annotation_size(const decode::Row &row);
+    bool get_row_annotation(decode::Annotation *ann,
+                        const decode::Row &row, uint64_t index);
     uint64_t list_annotation_size();
     uint64_t list_annotation_size(uint16_t row_index);
 

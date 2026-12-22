@@ -61,6 +61,12 @@ public:
 
 	QString title_id() const;
 
+    // A row with the id "wave" holds the levels of a logic signal.
+    // Its annotation classes are (low, high).
+    bool is_wave() const;
+
+    bool is_high_level(int ann_class) const;
+
     bool operator<(const Row &other)const;
 
 private:

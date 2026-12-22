@@ -166,6 +166,14 @@ private:
 	void draw_error(QPainter &p, const QString &message,
 		int left, int right);
 
+    void draw_mark(QPainter &p, const pv::data::decode::Annotation &a,
+                   double start, double end);
+
+    void draw_wave(QPainter &p, const pv::data::decode::Row &row,
+                   const std::vector<pv::data::decode::Annotation*> &annotations,
+                   int h, int left, int right, double samples_per_pixel,
+                   double pixels_offset, int y);
+
     void draw_unshown_row(QPainter &p, int y, int h, int left,
                           int right, QString info, QColor fore, QColor back);
  

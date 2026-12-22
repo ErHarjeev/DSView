@@ -23,6 +23,7 @@
 
 #include <libsigrokdecode.h>
 #include <assert.h>
+#include <string.h>
 
 namespace pv {
 namespace data {
@@ -87,6 +88,17 @@ QString Row::title_id() const
 		return QString::fromUtf8(_row->desc);
 
 	return QString();
+}
+
+bool Row::is_wave() const
+{
+	return _row && _row->id && strcmp(_row->id, "wave") == 0 &&
+		g_slist_length(_row->ann_classes) == 2;
+}
+
+bool Row::is_high_level(int ann_class) const
+{
+	return GPOINTER_TO_INT(g_slist_nth_data(_row->ann_classes, 1)) == ann_class;
 }
 
 bool Row::operator<(const Row &other) const

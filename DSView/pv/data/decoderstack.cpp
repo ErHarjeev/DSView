@@ -306,6 +306,29 @@ bool DecoderStack::has_annotations(const Row &row)
         return false;
 }
 
+bool DecoderStack::get_wave_row(Row &wave_row)
+{
+    for (auto &row_pair : _rows) {
+        if (row_pair.first.is_wave()) {
+            wave_row = row_pair.first;
+            return true;
+        }
+    }
+    return false;
+}
+
+uint64_t DecoderStack::get_row_annotation_size(const Row &row)
+{
+    auto iter = _rows.find(row);
+    return iter != _rows.end() ? (*iter).second->get_annotation_size() : 0;
+}
+
+bool DecoderStack::get_row_annotation(Annotation *ann, const Row &row, uint64_t index)
+{
+    auto iter = _rows.find(row);
+    return iter != _rows.end() && (*iter).second->get_annotation(ann, index);
+}
+
 uint64_t DecoderStack::list_annotation_size()
 {
     std::lock_guard<std::mutex> lock(_output_mutex);

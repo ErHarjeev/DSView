@@ -189,6 +189,9 @@ void DecodeTrace::paint_back(QPainter &p, int left, int right, QColor fore, QCol
     const int row_height = _view->get_signalHeight();
     for (size_t i = 0; i < _cur_row_headings.size(); i++)
     {
+        if (_cur_row_headings[i].isEmpty())
+            continue;
+
         const int y = i * row_height + get_y() - _totalHeight * 0.5;
 
         p.setPen(QPen(Qt::NoPen));
@@ -277,7 +280,14 @@ void DecodeTrace::paint_mid(QPainter &p, int left, int right, QColor fore, QColo
                                 _decoder_stack->get_max_annotation(row);
                         const double max_annWidth = max_annotation / samples_per_pixel;
                         
-                        if ((max_annWidth > 100) ||
+                        if (row.is_wave()) {
+                            std::vector<Annotation*> annotations;
+                            _decoder_stack->get_annotation_subset(annotations, row,
+                                start_sample, end_sample);
+                            draw_wave(p, row, annotations, annotation_height, left, right,
+                                samples_per_pixel, pixels_offset, y);
+                        }
+                        else if ((max_annWidth > 100) ||
                             (max_annWidth > 10 && (min_annWidth > 1 || samples_per_pixel < 50)) ||
                             (max_annWidth == 0 && samples_per_pixel < 10)) {
                             std::vector<Annotation*> annotations;
@@ -300,7 +310,8 @@ void DecodeTrace::paint_mid(QPainter &p, int left, int right, QColor fore, QColo
                         }
 
                         y += annotation_height;
-                        _cur_row_headings.push_back(row.title());
+                        // A heading would cover the wave.
+                        _cur_row_headings.push_back(row.is_wave() ? QString() : row.title());
                     }
                 }
             }
@@ -347,23 +358,7 @@ void DecodeTrace::draw_annotation(const pv::data::decode::Annotation &a,
     
     last_x = end;
 
-    if (_decoder_stack->get_mark_index() == (int64_t)(a.start_sample()+ a.end_sample())/2) {
-        p.setPen(View::Blue);
-        int xpos = (start+end)/2;
-        int ypos = get_y()+_totalHeight*0.5 + 1;
-        const QPoint triangle[] = {
-            QPoint(xpos, ypos),
-            QPoint(xpos-1, ypos + 1),
-            QPoint(xpos, ypos + 1),
-            QPoint(xpos+1, ypos + 1),
-            QPoint(xpos-2, ypos + 2),
-            QPoint(xpos-1, ypos + 2),
-            QPoint(xpos, ypos + 2),
-            QPoint(xpos+1, ypos + 2),
-            QPoint(xpos+2, ypos + 2),
-        };
-        p.drawPoints(triangle, 9);
-    }
+    draw_mark(p, a, start, end);
 
 	if (a.start_sample() == a.end_sample()){
 		draw_instant(a, p, fill, outline, text_color, h,
@@ -401,6 +396,64 @@ void DecodeTrace::draw_annotation(const pv::data::decode::Annotation &a,
             }
         }
     }
+}
+
+void DecodeTrace::draw_mark(QPainter &p, const pv::data::decode::Annotation &a,
+    double start, double end)
+{
+    if (_decoder_stack->get_mark_index() == (int64_t)(a.start_sample()+ a.end_sample())/2) {
+        p.setPen(View::Blue);
+        int xpos = (start+end)/2;
+        int ypos = get_y()+_totalHeight*0.5 + 1;
+        const QPoint triangle[] = {
+            QPoint(xpos, ypos),
+            QPoint(xpos-1, ypos + 1),
+            QPoint(xpos, ypos + 1),
+            QPoint(xpos+1, ypos + 1),
+            QPoint(xpos-2, ypos + 2),
+            QPoint(xpos-1, ypos + 2),
+            QPoint(xpos, ypos + 2),
+            QPoint(xpos+1, ypos + 2),
+            QPoint(xpos+2, ypos + 2),
+        };
+        p.drawPoints(triangle, 9);
+    }
+}
+
+void DecodeTrace::draw_wave(QPainter &p, const pv::data::decode::Row &row,
+    const std::vector<pv::data::decode::Annotation*> &annotations,
+    int h, int left, int right, double samples_per_pixel,
+    double pixels_offset, int y)
+{
+    const int high_y = y - h * 0.5;
+    const int low_y = y + h * 0.5;
+    int last_edge_x = left - 1;
+    bool is_first = true;
+    std::vector<QLine> wave_lines;
+
+    for (auto annotation : annotations) {
+        const double start = max(annotation->start_sample() / samples_per_pixel -
+            pixels_offset, (double)left);
+        const double end = min(annotation->end_sample() / samples_per_pixel -
+            pixels_offset, (double)right);
+        const int start_x = (int)start;
+        const int end_x = (int)end;
+        const int level_y = row.is_high_level(annotation->format()) ? high_y : low_y;
+
+        // Many edges can share a pixel, one line is enough for them.
+        if (!is_first && start_x != last_edge_x) {
+            wave_lines.push_back(QLine(start_x, high_y, start_x, low_y));
+            last_edge_x = start_x;
+        }
+        if (end_x > start_x)
+            wave_lines.push_back(QLine(start_x, level_y, end_x, level_y));
+
+        draw_mark(p, *annotation, start, end);
+        is_first = false;
+    }
+
+    p.setPen(_colour);
+    p.drawLines(wave_lines.data(), wave_lines.size());
 }
 
 void DecodeTrace::draw_nodetail(QPainter &p,
