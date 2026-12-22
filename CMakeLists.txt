@@ -19,7 +19,7 @@
 ## along with this program.  If not, see <http://www.gnu.org/licenses/>.
 ##
 
-cmake_minimum_required(VERSION 2.8.6)
+cmake_minimum_required(VERSION 3.5)
 
 project(DSView)
 
@@ -191,6 +191,13 @@ if(Qt5Core_FOUND)
 	set(QT_INCLUDE_DIRS ${Qt5Gui_INCLUDE_DIRS} ${Qt5Widgets_INCLUDE_DIRS})
 	set(QT_LIBRARIES Qt5::Gui Qt5::Widgets)
 	add_definitions(${Qt5Gui_DEFINITIONS} ${Qt5Widgets_DEFINITIONS})
+
+	if(WIN32)
+		# The taskbar progress button in mainframe.cpp needs WinExtras (Qt5 only).
+		find_package(Qt5WinExtras REQUIRED)
+		list(APPEND QT_INCLUDE_DIRS ${Qt5WinExtras_INCLUDE_DIRS})
+		list(APPEND QT_LIBRARIES Qt5::WinExtras)
+	endif()
 else()
 	find_package(Qt6Core QUIET)
 endif()
@@ -555,6 +562,20 @@ if(WIN32)
 	enable_language(RC)
 	# app icon
         list(APPEND DSView_SOURCES applogo.rc)
+
+	# Native window frame and shadow, only used on Windows.
+	list(APPEND DSView_SOURCES
+		DSView/pv/winnativewidget.cpp
+		DSView/pv/winshadow.cpp
+	)
+	list(APPEND DSView_HEADERS DSView/pv/winshadow.h)
+
+	# This file passes wide strings to the generic Win32 names.
+	set_source_files_properties(DSView/pv/winnativewidget.cpp
+		PROPERTIES COMPILE_DEFINITIONS "UNICODE;_UNICODE")
+
+	# Newer GCC defaults to C++20, which this code was not written for.
+	set(CMAKE_CXX_STANDARD 17)
 endif()
 
 if(Qt5Core_FOUND)
@@ -578,7 +599,12 @@ if(NOT DISABLE_WERROR)
 endif()
 
 set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11")
-set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=c99")
+if(WIN32)
+	# Strict c99 hides strdup() and friends in the MinGW headers.
+	set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu99")
+else()
+	set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=c99")
+endif()
 
 
 include_directories(
