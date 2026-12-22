@@ -966,8 +966,13 @@ find_match(struct srd_decoder_inst *di)
 		update_old_pins_array_initial_pins(di);
     }
 
-    if (di->abs_cur_matched)
+    if (di->abs_cur_matched) {
         di->abs_cur_samplenum++;
+        /* The match was on the chunk's last sample. Clear the flag, or the
+         * first sample of the next chunk gets skipped as well. */
+        if (di->abs_cur_samplenum >= di->abs_end_samplenum)
+            di->abs_cur_matched = FALSE;
+    }
 
     while (di->abs_cur_samplenum < di->abs_end_samplenum) {
 
