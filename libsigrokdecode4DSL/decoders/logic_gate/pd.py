@@ -56,9 +56,14 @@ class Decoder(srd.Decoder):
     annotations = (
         ('low', 'Low'),
         ('high', 'High'),
+        ('extreme-low', 'Shortest/longest low'),
+        ('extreme-high', 'Shortest/longest high'),
+        ('summary', 'Min/max summary'),
     )
     annotation_rows = (
         ('output', 'Output', (0, 1)),
+        ('extremes', 'Shortest/longest', (2, 3)),
+        ('summary', 'Min/max', (4,)),
     )
 
     def __init__(self):
@@ -68,6 +73,10 @@ class Decoder(srd.Decoder):
         self.samplerate = None
         self.output = None
         self.start_sample = 0
+        self.first_sample = None
+        # Shortest and longest complete pulse per level, as (start, end).
+        self.shortest = [None, None]
+        self.longest = [None, None]
 
     def metadata(self, key, value):
         if key == srd.SRD_CONF_SAMPLERATE:
@@ -77,6 +86,8 @@ class Decoder(srd.Decoder):
         self.out_ann = self.register(srd.OUTPUT_ANN)
 
     def format_duration(self, sample_count):
+        if not self.samplerate:
+            return '%d samples' % sample_count
         seconds = sample_count / self.samplerate
         for unit, scale in (('s', 1), ('ms', 1e3), ('us', 1e6)):
             if seconds * scale >= 1:
@@ -95,8 +106,57 @@ class Decoder(srd.Decoder):
             texts.insert(0, '%s %s' % (name, duration))
         self.put(self.start_sample, end_sample, self.out_ann, [level, texts])
 
+    def measure_pulse(self, end_sample):
+        # The first level started before the data did, so its length is
+        # unknown. The last one is cut off too and never gets here.
+        if self.output is None or self.start_sample == self.first_sample:
+            return
+        level = int(self.output)
+        length = end_sample - self.start_sample
+        pulse = (self.start_sample, end_sample)
+        shortest, longest = self.shortest[level], self.longest[level]
+        if shortest is None or length < shortest[1] - shortest[0]:
+            self.shortest[level] = pulse
+        if longest is None or length > longest[1] - longest[0]:
+            self.longest[level] = pulse
+
+    def put_extremes(self):
+        # Mark the pulses themselves, in time order.
+        marks = []
+        for level, name in ((0, 'LOW'), (1, 'HIGH')):
+            shortest, longest = self.shortest[level], self.longest[level]
+            if shortest is None:
+                continue
+            if shortest == longest:
+                marks.append((shortest, level, 'MIN/MAX', name))
+            else:
+                marks.append((shortest, level, 'MIN', name))
+                marks.append((longest, level, 'MAX', name))
+        for (start, end), level, kind, name in sorted(marks):
+            duration = self.format_duration(end - start)
+            self.put(start, end, self.out_ann, [2 + level,
+                     ['%s %s %s' % (kind, name, duration),
+                      '%s %s' % (kind, name), kind]])
+
+    def put_summary(self, end_sample):
+        parts = []
+        for level, name in ((1, 'HIGH'), (0, 'LOW')):
+            if self.shortest[level] is None:
+                parts.append('%s: no complete pulse' % name)
+                continue
+            shortest, longest = [
+                self.format_duration(end - start) for start, end
+                in (self.shortest[level], self.longest[level])]
+            parts.append('%s min %s, max %s' % (name, shortest, longest))
+        self.put(self.first_sample, end_sample, self.out_ann,
+                 [4, [' | '.join(parts), 'Min/max']])
+
     def end(self):
+        if self.first_sample is None:
+            return
         self.put_output(self.last_samplenum)
+        self.put_extremes()
+        self.put_summary(self.last_samplenum)
 
     def decode(self):
         connected = [index for index in range(MAX_INPUTS)
@@ -108,11 +168,13 @@ class Decoder(srd.Decoder):
         # The first wait returns the levels at the first sample. Copy the pins
         # every time: the tuple is reused, and wait() fails if it is still held.
         pins = list(self.wait())
+        self.first_sample = self.samplenum
         while True:
             high_count = sum(pins[index] for index in connected)
             output = operation(high_count, input_count)
             if output != self.output:
                 self.put_output(self.samplenum)
+                self.measure_pulse(self.samplenum)
                 self.output = output
                 self.start_sample = self.samplenum
             pins = list(self.wait(any_edge))

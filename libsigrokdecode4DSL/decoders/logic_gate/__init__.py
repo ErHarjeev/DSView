@@ -22,6 +22,10 @@ the result is high or low.
 With more than two inputs, XOR is high when an odd number of inputs is high
 and XNOR is high when an even number is. NAND and NOR invert the AND and OR
 of all inputs together.
+
+The shortest and longest high and low pulses are marked, and listed in a
+summary. The first and last level are left out, because the capture cuts them
+off and their real length is unknown.
 '''
 
 from .pd import Decoder
