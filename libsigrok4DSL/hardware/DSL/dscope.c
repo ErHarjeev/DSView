@@ -1897,20 +1897,8 @@ static int cleanup(void)
     return SR_OK;
 }
 
-static void remove_sources(struct DSL_context *devc)
-{
-    int i;
-    sr_info("%s: remove fds from polling", __func__);
-    /* Remove fds from polling. */
-    for (i = 0; devc->usbfd[i] != -1; i++)
-        sr_source_remove(devc->usbfd[i]);
-    g_free(devc->usbfd);
-}
-
 static int receive_data(int fd, int revents, const struct sr_dev_inst *sdi)
 {
-    int completed = 0;
-    struct timeval tv;
     struct drv_context *drvc;
     struct DSL_context *devc;
     struct ctl_rd_cmd rd_cmd;
@@ -1918,14 +1906,12 @@ static int receive_data(int fd, int revents, const struct sr_dev_inst *sdi)
     int ret;
 
     (void)fd;
-    (void)revents;
 
     drvc = di->priv;
     devc = sdi->priv;
     usb = sdi->conn;
 
-    tv.tv_sec = tv.tv_usec = 0;
-    libusb_handle_events_timeout_completed(drvc->sr_ctx->libusb_ctx, &tv, &completed);
+    dsl_handle_usb_events(sdi, drvc->sr_ctx->libusb_ctx, revents);
 
     if (devc->trf_completed)
         devc->empty_poll_count = 0;
@@ -1953,7 +1939,7 @@ static int receive_data(int fd, int revents, const struct sr_dev_inst *sdi)
     }
 
     if (devc->status == DSL_FINISH) {
-        remove_sources(devc);
+        dsl_remove_sources(devc);
     }
 
     devc->trf_completed = 0;
@@ -1967,8 +1953,6 @@ static int dev_acquisition_start(struct sr_dev_inst *sdi, void *cb_data)
     struct DSL_context *devc;
     struct sr_usb_dev_inst *usb;
     struct drv_context *drvc;
-    const struct libusb_pollfd **lupfd;
-	unsigned int i;
     int ret;
     struct ctl_wr_cmd wr_cmd;
     GSList *l;
@@ -2088,22 +2072,8 @@ static int dev_acquisition_start(struct sr_dev_inst *sdi, void *cb_data)
     }
 
     /* setup callback function for data transfer */
-    lupfd = libusb_get_pollfds(drvc->sr_ctx->libusb_ctx);
-    for (i = 0; lupfd[i]; i++);
-
-    if (!(devc->usbfd = g_try_malloc0(sizeof(struct libusb_pollfd) * (i + 1)))){
-        sr_err("%s,ERROR:failed to alloc memory.", __func__);
-    	return SR_ERR;
-    }
-
-    for (i = 0; lupfd[i]; i++) {
-        sr_source_add(lupfd[i]->fd, lupfd[i]->events,
-                  dsl_get_timeout(sdi), receive_data, sdi);
-        devc->usbfd[i] = lupfd[i]->fd;
-    }
-
-    devc->usbfd[i] = -1;
-    g_free(lupfd);
+    if ((ret = dsl_add_sources(sdi, drvc->sr_ctx->libusb_ctx, receive_data)) != SR_OK)
+        return ret;
 
     wr_cmd.header.dest = DSL_CTL_START;
     wr_cmd.header.size = 0;

@@ -2158,6 +2158,91 @@ SR_PRIV unsigned int dsl_get_timeout(const struct sr_dev_inst *sdi)
         return 20;
 }
 
+/*
+ * Register the USB event sources with the session loop.
+ *
+ * libusb_get_pollfds() returns NULL on Windows since libusb 1.0.24. In that
+ * case register the dummy source -1: the session then calls receive_cb in a
+ * loop, and dsl_handle_usb_events() does the waiting.
+ */
+SR_PRIV int dsl_add_sources(struct sr_dev_inst *sdi, libusb_context *usb_ctx,
+                            sr_receive_data_callback_t receive_cb)
+{
+    struct DSL_context *devc = sdi->priv;
+    const struct libusb_pollfd **pollfds = libusb_get_pollfds(usb_ctx);
+    unsigned int count = 0;
+    unsigned int i;
+
+    while (pollfds && pollfds[count])
+        count++;
+
+    devc->usbfd = g_try_malloc0(sizeof(int) * (count + 1));
+    if (!devc->usbfd) {
+        sr_err("%s,ERROR:failed to alloc memory.", __func__);
+        g_free(pollfds);
+        return SR_ERR_MALLOC;
+    }
+
+    for (i = 0; i < count; i++) {
+        sr_source_add(pollfds[i]->fd, pollfds[i]->events,
+                      dsl_get_timeout(sdi), receive_cb, sdi);
+        devc->usbfd[i] = pollfds[i]->fd;
+    }
+    devc->usbfd[count] = -1;
+    g_free(pollfds);
+
+    if (count == 0)
+        return sr_source_add(-1, 0, 0, receive_cb, sdi);
+
+    return SR_OK;
+}
+
+SR_PRIV void dsl_remove_sources(struct DSL_context *devc)
+{
+    int i;
+
+    sr_info("%s: remove fds from polling", __func__);
+
+    if (devc->usbfd[0] == -1)
+        sr_source_remove(-1);
+    for (i = 0; devc->usbfd[i] != -1; i++)
+        sr_source_remove(devc->usbfd[i]);
+
+    g_free(devc->usbfd);
+    devc->usbfd = NULL;
+}
+
+/* Process USB events; call this from the receive callback only. */
+SR_PRIV void dsl_handle_usb_events(const struct sr_dev_inst *sdi,
+                                   libusb_context *usb_ctx, int revents)
+{
+    const unsigned int max_wait_ms = 100; /* Limits the delay of a stop. */
+    struct DSL_context *devc = sdi->priv;
+    unsigned int wait_ms = 0;
+    struct timeval tv;
+    int completed = 0;
+
+    if (devc->usbfd[0] == -1) {
+        /* Nobody polled for us, so wait here instead of spinning. */
+        wait_ms = dsl_get_timeout(sdi);
+        if (wait_ms > max_wait_ms)
+            wait_ms = max_wait_ms;
+    }
+    tv.tv_sec = 0;
+    tv.tv_usec = wait_ms * 1000;
+
+    if (devc->usbfd[0] == -1 && revents == -1) {
+        /* The session is stopping and will not call again. Finish the
+         * pending transfers now; that also sends the end packet. */
+        dsl_dev_acquisition_stop(sdi, NULL);
+        while (devc->status != DSL_FINISH)
+            libusb_handle_events_timeout_completed(usb_ctx, &tv, &completed);
+        return;
+    }
+
+    libusb_handle_events_timeout_completed(usb_ctx, &tv, &completed);
+}
+
 static void finish_acquisition(struct DSL_context *devc)
 {
     struct sr_datafeed_packet packet;
