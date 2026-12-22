@@ -29,6 +29,12 @@
 #include "../view/timemarker.h"
 #include "../view/ruler.h"
 #include "../view/logicsignal.h"
+#include "../view/decodetrace.h"
+#include "../data/logicsnapshot.h"
+#include "../data/decoderstack.h"
+#include "../data/decode/decoder.h"
+#include "../data/decode/row.h"
+#include "../data/decode/annotation.h"
 #include "../data/signaldata.h"
 #include "../data/snapshot.h" 
 #include "../dialogs/dsdialog.h"
@@ -59,6 +65,7 @@ MeasureDock::MeasureDock(QWidget *parent, View &view, SigSession *session) :
 
     _dist_pannel = NULL;
     _edge_pannel = NULL;
+    _pulse_pannel = NULL;
     _bSetting = false;
 
     _mouse_groupBox = new QGroupBox(_widget);
@@ -125,6 +132,18 @@ MeasureDock::MeasureDock(QWidget *parent, View &view, SigSession *session) :
     _edge_groupBox->setLayout(_edge_layout);
     _edge_layout->setContentsMargins(5, 15, 5, 5);
 
+    /* pulse width group */
+    _pulse_groupBox = new QGroupBox(_widget);
+    _pulse_groupBox->setMinimumWidth(300);
+    _pulse_add_btn = new XToolButton(_widget);
+    _pulse_layout = new QGridLayout();
+    _pulse_layout->setVerticalSpacing(5);
+    _pulse_layout->addWidget(_pulse_add_btn, 0, 0);
+    _pulse_layout->setColumnStretch(1, 100);
+    _pulse_groupBox->setLayout(_pulse_layout);
+    _pulse_layout->setContentsMargins(5, 15, 5, 5);
+    _pulse_timer.setSingleShot(true);
+
     /* cursors group */
     _time_label = new QLabel(_widget);
     _cursor_groupBox = new QGroupBox(_widget);
@@ -141,6 +160,7 @@ MeasureDock::MeasureDock(QWidget *parent, View &view, SigSession *session) :
     layout->addWidget(_mouse_groupBox);
     layout->addWidget(_dist_groupBox);
     layout->addWidget(_edge_groupBox);
+    layout->addWidget(_pulse_groupBox);
     layout->addWidget(_cursor_groupBox);
     layout->addStretch(1);
     _widget->setLayout(layout);
@@ -153,6 +173,8 @@ MeasureDock::MeasureDock(QWidget *parent, View &view, SigSession *session) :
 
     connect(_dist_add_btn, SIGNAL(clicked()), this, SLOT(add_dist_measure()));
     connect(_edge_add_btn, SIGNAL(clicked()), this, SLOT(add_edge_measure()));
+    connect(_pulse_add_btn, SIGNAL(clicked()), this, SLOT(add_pulse_measure()));
+    connect(&_pulse_timer, SIGNAL(timeout()), this, SLOT(on_pulse_timer()));
     connect(_fen_checkBox, SIGNAL(stateChanged(int)), &_view, SLOT(set_measure_en(int)));
     connect(&_view, SIGNAL(measure_updated()), this, SLOT(measure_updated()));
 
@@ -170,6 +192,7 @@ void MeasureDock::retranslateUi()
     _fen_checkBox->setText(L_S(STR_PAGE_DLG, S_ID(IDS_DLG_ENABLE_FLOATING_MEASUREMENT), "Enable floating measurement"));
     _dist_groupBox->setTitle(L_S(STR_PAGE_DLG, S_ID(IDS_DLG_CURSOR_DISTANCE), "Cursor Distance"));
     _edge_groupBox->setTitle(L_S(STR_PAGE_DLG, S_ID(IDS_DLG_EDGES), "Edges"));
+    _pulse_groupBox->setTitle(L_S(STR_PAGE_DLG, S_ID(IDS_DLG_PULSE_WIDTH), "Pulse Width"));
     _cursor_groupBox->setTitle(L_S(STR_PAGE_DLG, S_ID(IDS_DLG_CURSORS), "Cursors"));
 
     _channel_label->setText(L_S(STR_PAGE_DLG, S_ID(IDS_DLG_CHANNEL), "Channel"));
@@ -188,6 +211,9 @@ void MeasureDock::retranslateUi()
     _p_label->setText("P:");
     _f_label->setText("F:");
     _d_label->setText("D:");
+
+    for (auto &row : _pulse_row_list)
+        show_pulse(row);
 }
 
 void MeasureDock::reStyle()
@@ -196,6 +222,10 @@ void MeasureDock::reStyle()
 
     _dist_add_btn->setIcon(QIcon(iconPath+"/add.svg"));
     _edge_add_btn->setIcon(QIcon(iconPath+"/add.svg"));
+    _pulse_add_btn->setIcon(QIcon(iconPath+"/add.svg"));
+
+    for (auto &row : _pulse_row_list)
+        row.del_bt->setIcon(QIcon(iconPath+"/del.svg"));
 
     auto mode_rows = get_mode_rows();
 
@@ -219,18 +249,20 @@ void MeasureDock::reStyle()
 
 void MeasureDock::reload()
 {
-    if (_session->get_device()->get_work_mode() == LOGIC)
-        _edge_groupBox->setVisible(true);
-    else
-        _edge_groupBox->setVisible(false);
+    const bool is_logic = _session->get_device()->get_work_mode() == LOGIC;
+    _edge_groupBox->setVisible(is_logic);
+    _pulse_groupBox->setVisible(is_logic);
 
     _bSetting = true;
 
     build_dist_pannel();
     build_edge_pannel();
+    build_pulse_pannel();
     build_cursor_pannel();
 
     _bSetting = false;
+
+    restart_pulses();
 
     reCalc();
 }
@@ -540,6 +572,357 @@ void MeasureDock::del_edge_measure()
             break;
         }
     }
+}
+
+void MeasureDock::build_pulse_pannel()
+{
+    if (_pulse_pannel != NULL)
+    {
+        _pulse_pannel->deleteLater();
+        _pulse_pannel = NULL;
+    }
+
+    QFont font = this->font();
+    font.setPointSizeF(AppConfig::Instance().appOptions.fontSize);
+    QString iconPath = GetIconPath();
+
+    _pulse_pannel = new QWidget();
+    QGridLayout *lay = new QGridLayout(_pulse_pannel);
+    lay->setColumnStretch(1, 100);
+    lay->setVerticalSpacing(5);
+    lay->setContentsMargins(0,0,0,0);
+
+    int line = 0;
+
+    for (auto &row : _pulse_row_list)
+    {
+        row.del_bt = new XToolButton(_pulse_pannel);
+        row.del_bt->setIcon(QIcon(iconPath+"/del.svg"));
+        row.del_bt->setCheckable(true);
+        row.box = new DsComboBox(_pulse_pannel);
+        row.box->setFont(font);
+        row.high_label = new QLabel(_pulse_pannel);
+        row.high_label->setFont(font);
+        row.low_label = new QLabel(_pulse_pannel);
+        row.low_label->setFont(font);
+
+        lay->addWidget(row.del_bt, line, 0);
+        lay->addWidget(row.box, line++, 1);
+        lay->addWidget(row.high_label, line++, 0, 1, 2);
+        lay->addWidget(row.low_label, line++, 0, 1, 2);
+
+        fill_pulse_selector(row);
+        show_pulse(row);
+
+        connect(row.del_bt, SIGNAL(clicked()), this, SLOT(del_pulse_measure()));
+        connect(row.box, SIGNAL(currentIndexChanged(int)), this, SLOT(on_pulse_signal_selected()));
+    }
+
+    _pulse_layout->addWidget(_pulse_pannel, 1, 0, 1, 2);
+}
+
+void MeasureDock::add_pulse_measure()
+{
+    if (_pulse_row_list.size() >= Max_Measure_Limits)
+        return;
+
+    pulse_row_info row = {};
+    row.channel = -1;
+
+    for (auto s : _session->get_signals()) {
+        if (s->signal_type() == SR_CHANNEL_LOGIC && s->enabled()) {
+            row.channel = s->get_index();
+            break;
+        }
+    }
+
+    _pulse_row_list.push_back(row);
+    build_pulse_pannel();
+    restart_pulse(_pulse_row_list.back());
+    adjusLabelSize();
+}
+
+void MeasureDock::del_pulse_measure()
+{
+    for (auto it = _pulse_row_list.begin(); it != _pulse_row_list.end(); it++)
+    {
+        if ((*it).del_bt == sender()) {
+            _pulse_row_list.erase(it);
+            build_pulse_pannel();
+            adjusLabelSize();
+            break;
+        }
+    }
+}
+
+void MeasureDock::fill_pulse_selector(pulse_row_info &row)
+{
+    const QSignalBlocker blocker(row.box);
+    int selected = -1;
+    row.box->clear();
+
+    for (auto s : _session->get_signals()) {
+        if (s->signal_type() != SR_CHANNEL_LOGIC || !s->enabled())
+            continue;
+
+        const QString number = QString::number(s->get_index());
+        const QString name = s->get_name();
+        if (row.decoder_key == NULL && s->get_index() == row.channel)
+            selected = row.box->count();
+        row.box->addItem(name.isEmpty() || name == number ? number : number + ": " + name,
+                         s->get_index());
+    }
+
+    int wave_count = 0;
+    for (auto trace : _session->get_decode_signals()) {
+        data::decode::Row wave_row;
+        if (!trace->decoder()->get_wave_row(wave_row))
+            continue;
+
+        void *decoder_key = trace->decoder()->get_key_handel();
+        QString name = trace->get_name() + " " + QString::number(++wave_count);
+
+        auto &options = trace->decoder()->stack().front()->options();
+        auto operation = options.find("operation");
+        if (operation != options.end() && (*operation).second != NULL &&
+            g_variant_is_of_type((*operation).second, G_VARIANT_TYPE_STRING))
+            name += QString(" (%1)").arg(g_variant_get_string((*operation).second, NULL));
+
+        if (row.decoder_key != NULL && decoder_key == row.decoder_key)
+            selected = row.box->count();
+        row.box->addItem(name, QVariant::fromValue(decoder_key));
+    }
+
+    // Nothing is selected while the signal is missing.
+    row.box->setCurrentIndex(selected);
+}
+
+void MeasureDock::on_pulse_signal_selected()
+{
+    for (auto &row : _pulse_row_list)
+    {
+        if (row.box != sender() || row.box->currentIndex() < 0)
+            continue;
+
+        const QVariant signal = row.box->currentData();
+        const bool is_decoder = signal.userType() == QMetaType::VoidStar;
+        row.decoder_key = is_decoder ? signal.value<void*>() : NULL;
+        row.channel = is_decoder ? -1 : signal.toInt();
+        restart_pulse(row);
+        adjusLabelSize();
+        break;
+    }
+}
+
+void MeasureDock::update_pulse_signals()
+{
+    for (auto &row : _pulse_row_list) {
+        fill_pulse_selector(row);
+
+        // Channel data does not depend on the decoders.
+        if (row.decoder_key != NULL || row.box->currentIndex() < 0 || row.data == NULL)
+            restart_pulse(row);
+    }
+    adjusLabelSize();
+}
+
+void MeasureDock::restart_pulses()
+{
+    for (auto &row : _pulse_row_list)
+        restart_pulse(row);
+}
+
+void MeasureDock::restart_pulse(pulse_row_info &row)
+{
+    row.is_done = false;
+    row.data = NULL;
+    row.longest[0] = row.longest[1] = 0;
+    show_pulse(row);
+
+    if (!_pulse_timer.isActive())
+        _pulse_timer.start(0);
+}
+
+void MeasureDock::add_pulse(pulse_row_info &row, bool level, uint64_t length)
+{
+    if (row.longest[level] == 0 || length < row.shortest[level])
+        row.shortest[level] = length;
+    if (length > row.longest[level])
+        row.longest[level] = length;
+}
+
+void MeasureDock::show_pulse(pulse_row_info &row)
+{
+    const uint64_t samplerate = _session->cur_snap_samplerate();
+    auto to_time = [samplerate](uint64_t length) {
+        return view::Ruler::format_real_time(length, samplerate).remove('+');
+    };
+
+    QString values[2];
+    for (int level = 0; level < 2; level++) {
+        if (!row.is_done)
+            values[level] = "...";
+        else if (row.longest[level] == 0)
+            values[level] = "-/-";
+        else
+            values[level] = to_time(row.shortest[level]) + " / " + to_time(row.longest[level]);
+    }
+
+    row.high_label->setText(L_S(STR_PAGE_DLG, S_ID(IDS_DLG_PULSE_HIGH), "High min/max: ") + values[1]);
+    row.low_label->setText(L_S(STR_PAGE_DLG, S_ID(IDS_DLG_PULSE_LOW), "Low min/max: ") + values[0]);
+}
+
+void MeasureDock::on_pulse_timer()
+{
+    // The search runs in short slices, to keep the window usable
+    // while a capture with many edges is measured.
+    QElapsedTimer slice_timer;
+    slice_timer.start();
+
+    // In repeat mode the shown data is complete while the next frame is captured.
+    const bool is_capturing = _session->is_working() && !_session->is_repeat_mode();
+    bool is_waiting = false;
+    bool is_searching = false;
+    bool is_label_changed = false;
+
+    for (auto &row : _pulse_row_list)
+    {
+        if (row.is_done)
+            continue;
+
+        if (is_capturing) {
+            is_waiting = true;
+            continue;
+        }
+
+        if (slice_timer.hasExpired(PulseSliceTime)) {
+            is_searching = true;
+            break;
+        }
+
+        if (row.decoder_key != NULL) {
+            view::DecodeTrace *trace = find_wave_trace(row.decoder_key);
+            if (trace != NULL && trace->decoder()->IsRunning()) {
+                is_waiting = true;
+                continue;
+            }
+            row.is_done = search_decoder_pulses(row, slice_timer);
+        }
+        else {
+            row.is_done = search_channel_pulses(row, slice_timer);
+        }
+
+        if (row.is_done) {
+            show_pulse(row);
+            is_label_changed = true;
+        }
+        else {
+            is_searching = true;
+        }
+    }
+
+    if (is_label_changed)
+        adjusLabelSize();
+
+    if (is_searching)
+        _pulse_timer.start(0);
+    else if (is_waiting)
+        _pulse_timer.start(PulseWaitTime);
+}
+
+view::LogicSignal* MeasureDock::find_logic_signal(int channel)
+{
+    for (auto s : _session->get_signals()) {
+        if (s->signal_type() == SR_CHANNEL_LOGIC && s->enabled() && s->get_index() == channel)
+            return (view::LogicSignal*)s;
+    }
+    return NULL;
+}
+
+view::DecodeTrace* MeasureDock::find_wave_trace(void *decoder_key)
+{
+    for (auto trace : _session->get_decode_signals()) {
+        if (trace->decoder()->get_key_handel() == decoder_key)
+            return trace;
+    }
+    return NULL;
+}
+
+// Returns true when the search is complete.
+// The first and the last level are cut off by the capture, so they do not count.
+bool MeasureDock::search_channel_pulses(pulse_row_info &row, const QElapsedTimer &slice_timer)
+{
+    view::LogicSignal *logic_signal = find_logic_signal(row.channel);
+    if (logic_signal == NULL)
+        return true;
+
+    data::LogicSnapshot *snapshot = logic_signal->data();
+    if (snapshot == NULL || snapshot->empty() || !snapshot->has_data(row.channel))
+        return true;
+
+    const uint64_t sample_count = snapshot->get_ring_sample_count();
+    if (sample_count == 0)
+        return true;
+
+    if (row.data != snapshot || row.data_size != sample_count) {
+        row.data = snapshot;
+        row.data_size = sample_count;
+        row.position = 0;
+        row.level = snapshot->get_sample(0, row.channel);
+        row.is_whole_pulse = false;
+        row.longest[0] = row.longest[1] = 0;
+    }
+
+    while (!slice_timer.hasExpired(PulseSliceTime))
+    {
+        for (int step = 0; step < 256; step++)
+        {
+            const uint64_t pulse_start = row.position;
+            if (!snapshot->get_nxt_edge(row.position, row.level, sample_count - 1, 1, row.channel))
+                return true;
+
+            if (row.is_whole_pulse)
+                add_pulse(row, row.level, row.position - pulse_start);
+            row.is_whole_pulse = true;
+            row.level = !row.level;
+        }
+    }
+    return false;
+}
+
+bool MeasureDock::search_decoder_pulses(pulse_row_info &row, const QElapsedTimer &slice_timer)
+{
+    view::DecodeTrace *trace = find_wave_trace(row.decoder_key);
+    data::decode::Row wave_row;
+    if (trace == NULL || !trace->decoder()->get_wave_row(wave_row))
+        return true;
+
+    data::DecoderStack *decoder_stack = trace->decoder();
+    const uint64_t level_count = decoder_stack->get_row_annotation_size(wave_row);
+
+    if (row.data != decoder_stack || row.data_size != level_count) {
+        row.data = decoder_stack;
+        row.data_size = level_count;
+        row.position = 1;
+        row.longest[0] = row.longest[1] = 0;
+    }
+
+    data::decode::Annotation level;
+
+    while (!slice_timer.hasExpired(PulseSliceTime))
+    {
+        for (int step = 0; step < 256; step++)
+        {
+            if (row.position + 1 >= level_count ||
+                !decoder_stack->get_row_annotation(&level, wave_row, row.position))
+                return true;
+
+            add_pulse(row, wave_row.is_high_level(level.format()),
+                      level.end_sample() - level.start_sample());
+            row.position++;
+        }
+    }
+    return false;
 }
 
 void MeasureDock::popup_all_coursors()

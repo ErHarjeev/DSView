@@ -267,6 +267,8 @@ namespace pv
         connect(_view, SIGNAL(cursor_moving()), _measure_widget, SLOT(cursor_moving()));
         connect(_view, SIGNAL(cursor_moved()), _measure_widget, SLOT(reCalc()));
         connect(_view, SIGNAL(prgRate(int)), this, SIGNAL(prgRate(int)));
+        // The frame end comes from the capture thread.
+        connect(&_event, SIGNAL(frame_ended()), _measure_widget, SLOT(restart_pulses()), Qt::QueuedConnection);
         connect(_view, SIGNAL(auto_trig(int)), _dso_trigger_widget, SLOT(auto_trig(int)));
 
         // trig_bar
@@ -1486,6 +1488,7 @@ namespace pv
     void MainWindow::on_signals_changed()
     {
         _view->signals_changed(NULL);
+        _measure_widget->update_pulse_signals();
     }
 
     void MainWindow::receive_trigger(quint64 trigger_pos)
@@ -1542,6 +1545,7 @@ namespace pv
     void MainWindow::on_decode_done()
     {
         _protocol_widget->update_model();
+        _measure_widget->update_pulse_signals();
     }
 
     void MainWindow::receive_data_len(quint64 len)

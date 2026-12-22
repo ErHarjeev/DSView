@@ -408,6 +408,18 @@
         "text": "Cursors"
     },
     {
+        "id": "IDS_DLG_PULSE_WIDTH",
+        "text": "Pulse Width"
+    },
+    {
+        "id": "IDS_DLG_PULSE_HIGH",
+        "text": "High min/max: "
+    },
+    {
+        "id": "IDS_DLG_PULSE_LOW",
+        "text": "Low min/max: "
+    },
+    {
         "id": "IDS_DLG_RIS_OR_FAL_EDGE",
         "text": "Rising/Falling/Edges"
     },

@@ -35,6 +35,8 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QScrollArea>
+#include <QElapsedTimer>
+#include <QTimer>
 #include <vector>
 
 #include "../ui/dscombobox.h"
@@ -49,6 +51,8 @@ class SigSession;
 namespace view {
     class Cursor;
     class View;
+    class LogicSignal;
+    class DecodeTrace;
 }
 
 namespace dock {
@@ -73,6 +77,30 @@ struct cursor_opt_info
     view::Cursor    *cursor;
 };
 
+struct pulse_row_info
+{
+    XToolButton     *del_bt;
+    QComboBox       *box;
+    QLabel          *high_label;
+    QLabel          *low_label;
+
+    // The selected signal: a channel, or the output of a decoder.
+    int             channel;
+    void            *decoder_key;
+
+    // Search progress. It starts again when the data changes.
+    bool            is_done;
+    const void      *data;
+    uint64_t        data_size;
+    uint64_t        position;
+    bool            level;
+    bool            is_whole_pulse;
+
+    // Index 0 is low, 1 is high. No pulse was found when longest is 0.
+    uint64_t        shortest[2];
+    uint64_t        longest[2];
+};
+
 struct row_list_item
 {
     std::vector<cursor_row_info>   _dist_row_list;
@@ -89,6 +117,8 @@ class MeasureDock : public QScrollArea, public IUiWindow
 
 private:
     static const int Max_Measure_Limits = 15;
+    static const int PulseSliceTime = 20; // ms of work per timer event
+    static const int PulseWaitTime = 100; // ms between checks for the data
 
 public:
     MeasureDock(QWidget *parent, pv::view::View &view, SigSession *session);
@@ -108,6 +138,16 @@ private:
     void build_dist_pannel();
     void build_edge_pannel();
     void build_cursor_pannel();
+    void build_pulse_pannel();
+
+    void fill_pulse_selector(pulse_row_info &row);
+    void restart_pulse(pulse_row_info &row);
+    void add_pulse(pulse_row_info &row, bool level, uint64_t length);
+    void show_pulse(pulse_row_info &row);
+    bool search_channel_pulses(pulse_row_info &row, const QElapsedTimer &slice_timer);
+    bool search_decoder_pulses(pulse_row_info &row, const QElapsedTimer &slice_timer);
+    view::LogicSignal* find_logic_signal(int channel);
+    view::DecodeTrace* find_wave_trace(void *decoder_key);
 
 private:
     QComboBox* create_probe_selector(QWidget *parent);
@@ -132,12 +172,18 @@ private slots:
     void set_sel_cursor();
     void del_cursor();   
     void on_edge_channel_selected();
+    void add_pulse_measure();
+    void del_pulse_measure();
+    void on_pulse_signal_selected();
+    void on_pulse_timer();
 
 public slots:   
     void cursor_update();
     void cursor_moving();
     void reCalc();
     void measure_updated();
+    void update_pulse_signals();
+    void restart_pulses();
 
 private:
     SigSession *_session;
@@ -160,6 +206,12 @@ private:
     QPushButton *_sel_btn;
     QWidget     *_dist_pannel;
     QWidget     *_edge_pannel;
+    QGridLayout *_pulse_layout;
+    QGroupBox   *_pulse_groupBox;
+    XToolButton *_pulse_add_btn;
+    QWidget     *_pulse_pannel;
+    QTimer      _pulse_timer;
+    std::vector<pulse_row_info> _pulse_row_list;
 
     QGridLayout     *_cursor_layout;
     QGroupBox       *_cursor_groupBox;
